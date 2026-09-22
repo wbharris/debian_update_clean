@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here.
 
+## [1.5.12] - 2026-09-21
+
+### Fixed
+- Log retention removes each run's `.apt-warnings` file with its log, and deletes sidecars left behind when an older pass removed only the main log.
+- `.apt-warnings` keeps apt/dpkg warning and error lines. The full transcript stays in the main log. The summary says `APT warnings: none` when there were none.
+
 ## [1.5.11] - 2026-09-16
 
 ### Changed

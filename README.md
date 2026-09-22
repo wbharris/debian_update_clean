@@ -93,7 +93,7 @@ Config loads after CLI parsing; explicit flags win.
 | `KERNEL_KEEP` | `2` | Newest extra kernels besides the running one (oldest extras are purged) |
 | `BACKUP_MODE` | `false` | Tar `/etc` before purging residual configs (excludes `/etc/ssl/private`) |
 | `REBOOT_IF_REQUIRED` | `false` | Auto-reboot when `/var/run/reboot-required` is set |
-| `LOG_RETENTION` | `3` | Log files to keep under `/var/log/update-clean` |
+| `LOG_RETENTION` | `3` | Runs to keep under `/var/log/update-clean` (log and its `.apt-warnings` sidecar) |
 | `JOURNAL_VACUUM_TIME` | `30d` | `journalctl --vacuum-time` window |
 | `CLEAN_DEV_CACHES` | `false` | If true, remove `/root` (and sudo user) `.cache/{pip,go-build,uv}`. Off by default so servers do not rebuild package caches every week. |
 
@@ -103,7 +103,7 @@ Further keys (`LOG_DIR`, `LOCKFILE`, `APT_LOCK_WAIT_SECS`, `ADMIN_EMAIL`, `CRITI
 
 ## Logging
 
-- Logs: `/var/log/update-clean/` (retention via `LOG_RETENTION`)
+- Logs: `/var/log/update-clean/` (retention via `LOG_RETENTION`). A run's `.apt-warnings` sidecar lists apt/dpkg warnings and errors only; routine apt output stays in the main log.
 - Last run: `/var/lib/update-clean/last-run`
 - JSON (when `jq` is installed): `/var/lib/update-clean/last-run.json`
 - `sudo ./update-clean.sh --last` prints the record and the last 80 log lines

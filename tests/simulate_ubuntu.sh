@@ -252,6 +252,64 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# 13) warning sidecar filter and log rotation (companions + orphans)
+warn_ok=0
+apt_line_is_warning "warn: The user \`syslog' is already a member of \`adm'." && warn_ok=$((warn_ok + 1))
+apt_line_is_warning "W: Target Packages is configured multiple times" && warn_ok=$((warn_ok + 1))
+apt_line_is_warning "dpkg: warning: while removing, directory not empty" && warn_ok=$((warn_ok + 1))
+apt_line_is_warning "Err:1 http://archive.ubuntu.com/ubuntu resolute Release" && warn_ok=$((warn_ok + 1))
+if apt_line_is_warning "Fetched 497 MB in 9s" \
+    || apt_line_is_warning "Setting up rsyslog (8.2512.0-1ubuntu4.2)..."; then
+    warn_ok=0
+fi
+if [ "$warn_ok" -eq 4 ]; then
+    printf '  PASS  apt warning line filter\n'
+    PASS=$((PASS + 1))
+else
+    printf '  FAIL  apt warning line filter\n'
+    FAIL=$((FAIL + 1))
+fi
+
+rot="$SIM/rotate"
+mkdir -p "$rot"
+for name in oldest middle newest; do
+    : >"$rot/update-clean-${name}.log"
+    printf 'warn: sample\n' >"$rot/update-clean-${name}.log.apt-warnings"
+done
+printf 'warn: orphan\n' >"$rot/update-clean-gone.log.apt-warnings"
+# Newest mtime last so retention keeps newest + middle.
+touch -d '2026-01-01 00:00:00' "$rot/update-clean-oldest.log" "$rot/update-clean-oldest.log.apt-warnings"
+touch -d '2026-01-02 00:00:00' "$rot/update-clean-middle.log" "$rot/update-clean-middle.log.apt-warnings"
+touch -d '2026-01-03 00:00:00' "$rot/update-clean-newest.log" "$rot/update-clean-newest.log.apt-warnings"
+LOG_DIR="$rot" rotate_old_logs 2
+if [ ! -f "$rot/update-clean-oldest.log" ] \
+    && [ ! -f "$rot/update-clean-oldest.log.apt-warnings" ] \
+    && [ ! -f "$rot/update-clean-gone.log.apt-warnings" ] \
+    && [ -f "$rot/update-clean-middle.log" ] \
+    && [ -f "$rot/update-clean-middle.log.apt-warnings" ] \
+    && [ -f "$rot/update-clean-newest.log" ] \
+    && [ -f "$rot/update-clean-newest.log.apt-warnings" ]; then
+    printf '  PASS  log rotation removes sidecars and orphans\n'
+    PASS=$((PASS + 1))
+else
+    printf '  FAIL  log rotation removes sidecars and orphans\n'
+    FAIL=$((FAIL + 1))
+fi
+
+cap="$rot/capture.apt-warnings"
+printf '%s\n' \
+    'Reading package lists...' \
+    'warn: The user syslog is already a member of adm.' \
+    '45 upgraded, 0 newly installed, 0 to remove and 1 not upgraded.' \
+    | capture_apt_warnings "$cap" >/dev/null
+if [ "$(cat "$cap")" = "warn: The user syslog is already a member of adm." ]; then
+    printf '  PASS  capture_apt_warnings keeps warning lines only\n'
+    PASS=$((PASS + 1))
+else
+    printf '  FAIL  capture_apt_warnings keeps warning lines only\n'
+    FAIL=$((FAIL + 1))
+fi
+
 printf '\n=== %s passed, %s failed ===\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then
     printf '\n--- artifacts in %s ---\n' "$SIM"

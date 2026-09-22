@@ -67,7 +67,7 @@ LAST_RUN_DIR="${LAST_RUN_DIR:-/var/lib/update-clean}"
 CRITICAL_PACKAGES=(base-files base-passwd bash coreutils util-linux)
 readonly SCRIPT_NAME="update-clean"
 # Sidecar VERSION (git tree) wins; embedded fallback for single-file install.
-readonly SCRIPT_VERSION_EMBEDDED="1.5.11"
+readonly SCRIPT_VERSION_EMBEDDED="1.5.12"
 if [ -r "$SCRIPT_DIR/VERSION" ]; then
     SCRIPT_VERSION=$(tr -d '[:space:]' <"$SCRIPT_DIR/VERSION")
 else
@@ -583,6 +583,41 @@ purge_kernel_related() {
     fi
 }
 
+# True for apt/dpkg warning and error lines. Routine "Reading package lists"
+# and download progress stay in the main log only.
+apt_line_is_warning() {
+    local line="$1"
+    local nocase=0 matched=1
+
+    line=$(printf '%s' "$line" | sed 's/\x1b\[[0-9;]*m//g')
+    shopt -q nocasematch && nocase=1
+    shopt -s nocasematch
+    if [[ "$line" =~ ^[[:space:]]*(W|E|Err): ]] \
+        || [[ "$line" =~ ^[[:space:]]*(warn(ing)?|error)([:[:space:]]|$) ]] \
+        || [[ "$line" =~ dpkg:[[:space:]]+(warning|error) ]]; then
+        matched=0
+    fi
+    [ "$nocase" -eq 0 ] && shopt -u nocasematch
+    return "$matched"
+}
+
+# Print every line (main log already captures stdout) and append only
+# warning/error lines to the sidecar. Always exits 0 so pipefail still
+# reports the producer's status.
+capture_apt_warnings() {
+    local apt_log="${1:-${APT_LOG:-/dev/null}}"
+    local line
+
+    while IFS= read -r line || [ -n "${line:-}" ]; do
+        printf '%s\n' "$line"
+        [ -z "$apt_log" ] || [ "$apt_log" = /dev/null ] && continue
+        if apt_line_is_warning "$line"; then
+            printf '%s\n' "$line" | sed 's/\x1b\[[0-9;]*m//g' >> "$apt_log"
+        fi
+    done
+    return 0
+}
+
 apt_run() {
     local -a args=("$@")
     local apt_log="${APT_LOG:-/dev/null}"
@@ -600,8 +635,8 @@ apt_run() {
         "${args[@]}"
     )
 
-    # pipefail ensures apt-get exit code is preserved through tee
-    if ! DEBIAN_FRONTEND=noninteractive "${cmd[@]}" 2>&1 | tee -a "$apt_log"; then
+    # pipefail keeps apt-get's exit code; capture_apt_warnings always returns 0
+    if ! DEBIAN_FRONTEND=noninteractive "${cmd[@]}" 2>&1 | capture_apt_warnings "$apt_log"; then
         _record_failure
         return 1
     fi
@@ -613,7 +648,7 @@ apt_get_update_with_retries() {
     local apt_log="${APT_LOG:-/dev/null}"
 
     while :; do
-        if apt-get update 2>&1 | tee -a "$apt_log"; then
+        if apt-get update 2>&1 | capture_apt_warnings "$apt_log"; then
             return 0
         fi
         attempt=$((attempt + 1))
@@ -705,16 +740,16 @@ remove_old_kernels() {
 show_dry_run_preview() {
     local apt_log="${APT_LOG:-/dev/null}"
 
-    info "DRY-RUN preview: upgradable packages (first 40 lines; full list in $apt_log)"
-    apt-get -s upgrade 2>/dev/null | sed -n '1,40p' | tee -a "$apt_log" || true
-    info "DRY-RUN preview: autoremove simulation (first 40 lines; full list in $apt_log)"
-    apt-get -s --purge autoremove 2>&1 | sed -n '1,40p' | tee -a "$apt_log" || true
+    info "DRY-RUN preview: upgradable packages (first 40 lines)"
+    apt-get -s upgrade 2>/dev/null | sed -n '1,40p' | capture_apt_warnings "$apt_log" || true
+    info "DRY-RUN preview: autoremove simulation (first 40 lines)"
+    apt-get -s --purge autoremove 2>&1 | sed -n '1,40p' | capture_apt_warnings "$apt_log" || true
 }
 
 rotate_old_logs() {
     local keep="$1"
     local -a files=()
-    local i
+    local i file companion
 
     [ "$keep" -le 0 ] && return
     [ -d "$LOG_DIR" ] || return
@@ -732,8 +767,17 @@ rotate_old_logs() {
     fi
 
     for ((i = keep; i < ${#files[@]}; i++)); do
-        rm -f "${files[i]}" || warn "Failed to remove old log ${files[i]}"
+        rm -f "${files[i]}" "${files[i]}.apt-warnings" \
+            || warn "Failed to remove old log ${files[i]}"
     done
+
+    # Sidecars whose main log was removed by an older retention pass.
+    while IFS= read -r companion; do
+        [ -z "$companion" ] && continue
+        file="${companion%.apt-warnings}"
+        [ -f "$file" ] && continue
+        rm -f "$companion" || warn "Failed to remove orphaned warning log $companion"
+    done < <(find "$LOG_DIR" -maxdepth 1 -type f -name 'update-clean-*.log.apt-warnings' 2>/dev/null || true)
 }
 
 flatpak_update() {
@@ -805,7 +849,7 @@ hold_critical_packages() {
         HELD_THIS_RUN+=("$p")
     done
     [ "${#HELD_THIS_RUN[@]}" -eq 0 ] && return 0
-    if ! apt-mark hold "${HELD_THIS_RUN[@]}" 2>&1 | tee -a "${APT_LOG:-/dev/null}"; then
+    if ! apt-mark hold "${HELD_THIS_RUN[@]}" 2>&1 | capture_apt_warnings "${APT_LOG:-/dev/null}"; then
         warn "apt-mark hold failed — critical packages may not be protected from autoremove"
         _record_failure
     fi
@@ -1288,8 +1332,8 @@ else
     apt_run --purge autoremove || warn "autoremove had issues"
 
     info "Cleaning package cache (autoclean + clean)..."
-    apt-get autoclean 2>&1 | tee -a "${APT_LOG:-/dev/null}" || _record_failure
-    apt-get clean 2>&1 | tee -a "${APT_LOG:-/dev/null}" || _record_failure
+    apt-get autoclean 2>&1 | capture_apt_warnings "${APT_LOG:-/dev/null}" || _record_failure
+    apt-get clean 2>&1 | capture_apt_warnings "${APT_LOG:-/dev/null}" || _record_failure
 
     if [ "${BACKUP_MODE}" = true ]; then
         create_etc_backup || true
@@ -1480,7 +1524,11 @@ log "Distro: $DISTRO_NAME"
 log "$SUMMARY_TEXT"
 log "Failures recorded: $EXIT_CODE"
 log "Full log saved to: $LOG_FILE"
-log "APT warnings logged to: $APT_LOG"
+if [ -n "${APT_LOG:-}" ] && [ -s "$APT_LOG" ]; then
+    log "APT warnings logged to: $APT_LOG"
+else
+    log "APT warnings: none"
+fi
 
 if [ "$EXIT_CODE" -eq 0 ]; then
     success "Update and cleanup completed successfully!"
